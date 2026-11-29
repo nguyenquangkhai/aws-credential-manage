@@ -18,7 +18,7 @@ from aws_credential_manager.utils.config import (
 from tests.conftest import FakeCompletedProcess
 
 
-class FakeOnePassword:
+class FakeOnePassword(OnePasswordClient):
     """In-memory stand-in for the 1Password client."""
 
     def __init__(self, items: dict[str, dict] | None = None):
@@ -68,7 +68,8 @@ def aws_dir(tmp_path: Path) -> Path:
 
 def make_manager(aws_dir: Path, op: FakeOnePassword, monkeypatch, sts_ok=lambda name: True):
     mgr = CredentialManager(
-        str(aws_dir / "credentials"), "AWS", "acct.1password.com", str(aws_dir / "config")
+        str(aws_dir / "credentials"), "AWS",
+        op_account="acct.1password.com", aws_config_path=str(aws_dir / "config"),
     )
     mgr.op = op  # type: ignore[assignment]
     mgr.passwords.op = op  # type: ignore[assignment]
@@ -184,7 +185,8 @@ class TestItemLookup:
             "[profile dev]\ncredential_process = /x/aws-op-creds AWS item123 acct\n"
         )
         mgr = CredentialManager(
-            str(aws_dir / "credentials"), "AWS", None, str(aws_dir / "config")
+            str(aws_dir / "credentials"), "AWS",
+            op_account=None, aws_config_path=str(aws_dir / "config"),
         )
         monkeypatch.setenv("PROFILE_MAPPING_FILE", str(aws_dir / "missing.json"))
 

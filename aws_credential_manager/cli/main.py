@@ -3,25 +3,32 @@
 import argparse
 import sys
 
-from ..core.credential_manager import CredentialManager
+from ..core.credential_manager import VAULT_CLIENTS, CredentialManager
 from ..utils.config import (
     DEFAULT_ACCESS_KEY_MAX_AGE,
     DEFAULT_CREDS_HELPER_PATH,
     DEFAULT_OP_ACCOUNT,
     DEFAULT_PASSWORD_MAX_AGE,
     DEFAULT_VAULT,
+    DEFAULT_VAULT_TYPE,
 )
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description='AWS Credential Password Updater with 1Password'
+        description='AWS Credential Password Updater with password vault'
     )
     parser.add_argument('--credentials-path', help='Path to AWS credentials file')
     parser.add_argument(
         '--vault',
         default=DEFAULT_VAULT,
-        help=f'1Password vault name (default: {DEFAULT_VAULT})',
+        help=f'Vault name (default: {DEFAULT_VAULT})',
+    )
+    parser.add_argument(
+        '--vault-type',
+        default=DEFAULT_VAULT_TYPE,
+        choices=sorted(VAULT_CLIENTS),
+        help=f'Vault backend (default: {DEFAULT_VAULT_TYPE})',
     )
     parser.add_argument(
         '--op-account',
@@ -66,7 +73,7 @@ def main() -> int:
 
     # Import credentials
     import_parser = subparsers.add_parser(
-        'import-credentials', help='Import AWS credentials to 1Password'
+        'import-credentials', help='Import AWS credentials to the vault'
     )
     import_parser.add_argument(
         'profile_name', nargs='?',
@@ -75,7 +82,7 @@ def main() -> int:
 
     # Import all credentials
     subparsers.add_parser(
-        'import-all-credentials', help='Import all AWS credentials to 1Password'
+        'import-all-credentials', help='Import all AWS credentials to the vault'
     )
 
     # Move access keys from ~/.aws/credentials into 1Password
@@ -139,13 +146,33 @@ def main() -> int:
         help=f'Maximum access key age in days (default: {DEFAULT_ACCESS_KEY_MAX_AGE})',
     )
 
-    args = parser.parse_args()
+    # Batch update
+    batch_parser = subparsers.add_parser(
+        'batch-update',
+        help='Update passwords and/or refresh access keys for selected profiles',
+    )
+    batch_parser.add_argument(
+        'operation',
+        choices=('password', 'access-key', 'both'),
+        help='Credential operation to run',
+    )
+    batch_parser.add_argument(
+        '--exclude',
+        dest='excluded_profiles',
+        action='append',
+        default=[],
+        metavar='PROFILE',
+        help='Profile to skip; may be repeated',
+    )
+
+    args = parser.parse_args(argv)
 
     if not args.command:
         parser.print_help()
         return 1
 
-    mgr = CredentialManager(args.credentials_path, args.vault, args.op_account)
+    mgr = CredentialManager(args.credentials_path, args.vault, args.vault_type,
+                            op_account=args.op_account)
 
     try:
         if args.command == 'list':
@@ -183,7 +210,10 @@ def main() -> int:
         elif args.command == 'refresh-access-key':
             if not mgr.check_op_session():
                 return 1
-            mgr.access_keys.refresh_key(args.profile_name, args.dry_run)
+            mgr.access_keys.refresh_key(
+                args.profile_name,
+                args.dry_run,
+            )
         elif args.command == 'refresh-all-access-keys':
             if not mgr.check_op_session():
                 return 1
@@ -202,6 +232,14 @@ def main() -> int:
             mgr.quarterly_update(
                 args.password_max_age, args.access_key_max_age, args.dry_run
             )
+        elif args.command == 'batch-update':
+            if not mgr.check_op_session():
+                return 1
+            return 0 if mgr.batch_update(
+                args.operation,
+                args.excluded_profiles,
+                args.dry_run,
+            ) else 1
     except Exception as e:
         print(f"Error: {e}")
         return 1

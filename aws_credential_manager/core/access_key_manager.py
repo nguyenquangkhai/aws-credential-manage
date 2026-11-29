@@ -9,6 +9,7 @@ from typing import cast
 
 from ..integrations.aws_client import AWSClient
 from ..integrations.onepassword import OnePasswordClient
+from ..integrations.vault_protocol import PasswordVault
 from ..utils.config import DEFAULT_ACCESS_KEY_MAX_AGE, ConfigManager
 from .password_manager import PasswordManager
 
@@ -16,7 +17,7 @@ from .password_manager import PasswordManager
 class AccessKeyManager:
     """Manages AWS access key rotation with rollback support."""
 
-    def __init__(self, aws: AWSClient, op: OnePasswordClient, config: ConfigManager):
+    def __init__(self, aws: AWSClient, op: PasswordVault, config: ConfigManager):
         self.aws = aws
         self.op = op
         self.config = config
@@ -163,14 +164,14 @@ class AccessKeyManager:
             print(f"  ✗ Could not restore previous access key in 1Password: {e}")
             print(f"    Old key {old_id} is still active in AWS; re-import it manually")
 
-    def _test_new_credentials(self, profile_name: str, max_retries: int = 5,
-                               initial_delay: int = 2) -> bool:
+    def _test_new_credentials(self, profile_name: str, credentials: dict[str, str],
+                              max_retries: int = 5, initial_delay: int = 2) -> bool:
         """Test new credentials with exponential backoff retry."""
         print(f"🔄 Testing new credentials for {profile_name}...")
 
         for attempt in range(max_retries):
             try:
-                self.aws.get_user(profile_name)
+                self.aws.get_user_with_credentials(credentials)
                 print(f"✓ New credentials for {profile_name} are working")
                 return True
             except subprocess.CalledProcessError as e:
@@ -208,7 +209,20 @@ class AccessKeyManager:
 
         return False
 
-    def refresh_key(self, profile_name: str, dry_run: bool = False) -> bool:
+    @staticmethod
+    def _describe_aws_error(error: Exception) -> str:
+        """Return AWS CLI stderr without leaking command-line MFA codes."""
+        if not isinstance(error, subprocess.CalledProcessError):
+            return str(error)
+        detail = error.stderr
+        if isinstance(detail, bytes):
+            detail = detail.decode("utf-8", "replace")
+        detail = (detail or "").strip()
+        return detail or f"AWS CLI exited with status {error.returncode}"
+
+    def refresh_key(
+        self, profile_name: str, dry_run: bool = False,
+    ) -> bool:
         """Refresh (recreate) AWS access key for a profile with rollback support."""
         credentials_path = self.config.credentials_path
 
@@ -224,14 +238,14 @@ class AccessKeyManager:
 
         if dry_run:
             print(f"[DRY RUN] Would refresh AWS access key for '{profile_name}':")
-            print(f"  1Password Item: {profile_name}")
+            print(f"  {self.op.display_name} Item: {profile_name}")
             print("  Actions:")
             print("    1. Get current user info and access keys")
             print("    2. Create new access key pair")
             print(f"    3. Store the new key pair in {store}")
             print("    4. Wait for AWS credential propagation (3 seconds + retry logic)")
             print("    5. Test new credentials (up to 5 attempts with exponential backoff)")
-            print("    6. Record access key refresh metadata in 1Password")
+            print(f"    6. Record access key refresh metadata in {self.op.display_name}")
             print("    7. Delete old access key")
             print("  Safety: Automatic rollback and cleanup if any step fails")
             return True
@@ -249,12 +263,40 @@ class AccessKeyManager:
                 print("  Please delete an existing key before creating a new one")
                 return False
 
-            # Step 2: Create new access key
-            new_key = self.aws.create_access_key(profile_name, username)
+            try:
+                mfa_serial_number = self.aws.get_mfa_serial_number(
+                    profile_name, username
+                )
+                item_title = self.passwords.get_item_title(profile_name)
+                mfa_code = self.op.get_one_time_password(item_title)
+            except (subprocess.CalledProcessError, ValueError) as error:
+                print(f"✗ Unable to resolve MFA device: {self._describe_aws_error(error)}")
+                return False
+            except Exception as error:
+                print(
+                    f"✗ Unable to retrieve MFA code from "
+                    f"{self.op.display_name}: {error}"
+                )
+                return False
+
+            if not (len(mfa_code) == 6 and mfa_code.isdecimal()):
+                print(f"✗ {self.op.display_name} returned an invalid MFA code")
+                return False
+            mfa_session = self.aws.get_mfa_session(
+                profile_name, mfa_serial_number, mfa_code
+            )
+
+            # Step 2: Create new access key through the MFA-backed session.
+            new_key = self.aws.create_access_key(
+                profile_name, username, mfa_session
+            )
             print(f"✓ Created new access key for user: {username}")
             print(f"  New Access Key ID: {new_key['AccessKeyId']}")
         except subprocess.CalledProcessError as e:
-            print(f"✗ Failed to create new access key for {profile_name}: {e}")
+            print(
+                f"✗ Failed to create new access key for {profile_name}: "
+                f"{self._describe_aws_error(e)}"
+            )
             return False
 
         old_access_key_id = current_keys[0]['AccessKeyId'] if current_keys else None
@@ -281,7 +323,7 @@ class AccessKeyManager:
             print(f"✗ Failed to update {store}, cleaning up...")
             try:
                 self.aws.delete_access_key(
-                    profile_name, username, new_key['AccessKeyId']
+                    profile_name, username, new_key['AccessKeyId'], mfa_session
                 )
             except Exception:  # noqa: S110 - cleanup best-effort during rollback
                 pass
@@ -292,15 +334,13 @@ class AccessKeyManager:
         time.sleep(3)
 
         # Step 5: Test new credentials
-        if not self._test_new_credentials(profile_name):
+        if not self._test_new_credentials(profile_name, new_key):
             print("✗ New credentials failed testing, rolling back...")
             print(f"  Deleting newly created access key: {new_key['AccessKeyId']}")
             try:
-                subprocess.run([
-                    'aws', 'iam', 'delete-access-key',
-                    '--user-name', username,
-                    '--access-key-id', new_key['AccessKeyId']
-                ], capture_output=True, text=True, check=True)
+                self.aws.delete_access_key(
+                    profile_name, username, new_key['AccessKeyId'], mfa_session
+                )
                 print(f"  ✓ Deleted failed access key: {new_key['AccessKeyId']}")
             except (subprocess.CalledProcessError, Exception) as e:
                 print(f"  ⚠️ Could not delete failed access key {new_key['AccessKeyId']}: {e}")
@@ -316,7 +356,7 @@ class AccessKeyManager:
 
             return False
 
-        # Step 6: Record metadata in 1Password
+        # Step 6: Record metadata in the vault
         try:
             item_title = self.passwords.get_item_title(profile_name)
             self.op.edit_item(item_title,
@@ -324,14 +364,22 @@ class AccessKeyManager:
                                   'last_access_key_refresh[text]': datetime.now().isoformat(),
                                   'current_access_key_id[text]': new_key['AccessKeyId']
                               })
-            print(f"✓ Updated 1Password metadata for: {profile_name} with item title: {item_title}")
+            print(
+                f"✓ Updated {self.op.display_name} metadata for: {profile_name} "
+                f"with item title: {item_title}"
+            )
         except subprocess.CalledProcessError:
-            print("⚠️ Failed to update 1Password metadata, but access key refresh succeeded")
+            print(
+                f"⚠️ Failed to update {self.op.display_name} metadata, "
+                "but access key refresh succeeded"
+            )
 
         # Step 7: Delete old access key
         if old_access_key_id:
             try:
-                self.aws.delete_access_key(profile_name, username, old_access_key_id)
+                self.aws.delete_access_key(
+                    profile_name, username, old_access_key_id, mfa_session
+                )
                 print(f"✓ Deleted old access key: {old_access_key_id}")
             except Exception:
                 print(f"⚠️ Failed to delete old access key: {old_access_key_id}")
@@ -373,7 +421,7 @@ class AccessKeyManager:
 
                 status = "🔴 OUTDATED" if access_key_info['outdated'] else "🟢 OK"
                 print(f"{status} {profile_name}")
-                print(f"    1Password: {profile_name}")
+                print(f"    {self.op.display_name}: {profile_name}")
                 print(f"    User: {access_key_info['username']}")
                 print(f"    Access Key: {access_key_info['access_key_id']}")
                 print(f"    Age: {access_key_info['age_days']} days")
@@ -390,7 +438,7 @@ class AccessKeyManager:
                     })
             else:
                 print(f"⚠️  UNKNOWN {profile_name}")
-                print(f"    1Password: {profile_name}")
+                print(f"    {self.op.display_name}: {profile_name}")
                 print("    Could not check access key age")
                 print()
 

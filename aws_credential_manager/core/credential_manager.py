@@ -6,15 +6,19 @@ import os
 import shutil
 import subprocess
 from datetime import datetime
+from typing import cast
 
 from ..integrations.aws_client import AWSClient
+from ..integrations.bitwarden import BitwardenClient
 from ..integrations.onepassword import OnePasswordClient
+from ..integrations.vault_protocol import PasswordVault
 from ..utils.config import (
     DEFAULT_ACCESS_KEY_MAX_AGE,
     DEFAULT_CREDS_HELPER_PATH,
     DEFAULT_OP_ACCOUNT,
     DEFAULT_PASSWORD_MAX_AGE,
     DEFAULT_VAULT,
+    DEFAULT_VAULT_TYPE,
     PROJECT_ROOT,
     ConfigManager,
     build_creds_helper_command,
@@ -23,22 +27,38 @@ from ..utils.config import (
 from .access_key_manager import AccessKeyManager
 from .password_manager import PasswordManager
 
+VAULT_CLIENTS: dict[str, type] = {
+    "1password": OnePasswordClient,
+    "bitwarden": BitwardenClient,
+}
+
 
 class CredentialManager:
     """Top-level orchestrator for all credential operations."""
 
-    def __init__(self, credentials_path: str | None = None, vault_name: str = DEFAULT_VAULT,
+    def __init__(self, credentials_path: str | None = None,
+                 vault_name: str = DEFAULT_VAULT,
+                 vault_type: str = DEFAULT_VAULT_TYPE,
                  op_account: str | None = DEFAULT_OP_ACCOUNT,
                  aws_config_path: str | None = None):
         self.config = ConfigManager(credentials_path, vault_name, aws_config_path)
-        self.aws = AWSClient()
+
+        client_cls = VAULT_CLIENTS.get(vault_type)
+        if client_cls is None:
+            raise ValueError(
+                f"Unknown vault type: {vault_type!r}. "
+                f"Supported: {', '.join(sorted(VAULT_CLIENTS))}"
+            )
         self.op_account = op_account
-        self.op = OnePasswordClient(vault_name, op_account)
+        client = (OnePasswordClient(vault_name, op_account)
+                  if client_cls is OnePasswordClient else client_cls(vault_name))
+        self.op: PasswordVault = cast(PasswordVault, client)
+        self.aws = AWSClient()
         self.passwords = PasswordManager(self.aws, self.op, self.config)
         self.access_keys = AccessKeyManager(self.aws, self.op, self.config)
 
     def check_op_session(self) -> bool:
-        """Check if 1Password CLI session is active."""
+        """Check if the vault CLI session is active."""
         return self.op.check_session()
 
     def list_profiles(self) -> None:
@@ -52,11 +72,13 @@ class CredentialManager:
                 print(f"     Access Key: in 1Password ({profile['vault']}/{profile['item_id']})")
             else:
                 print(f"     Access Key: {profile['access_key_id']} (credentials file)")
-            print(f"     1Password: {self.passwords.get_item_title(profile_name)}")
+            print(f"     Vault Item: {self.passwords.get_item_title(profile_name)}")
             print()
 
-    def import_credentials(self, profile_name: str | None = None, dry_run: bool = False) -> bool:        
-        """Import AWS access keys from credentials file to 1Password items."""
+    def import_credentials(
+        self, profile_name: str | None = None, dry_run: bool = False
+    ) -> bool:
+        """Import AWS access keys from credentials file to vault items."""
         profiles = self.config.get_file_profiles()
 
         if profile_name:
@@ -71,7 +93,7 @@ class CredentialManager:
             print("✗ No profiles to import")
             return False
 
-        print(f"Importing AWS credentials for {len(target_profiles)} profiles to 1Password...")        
+        print(f"Importing AWS credentials for {len(target_profiles)} profiles to vault...")
 
         success_count = 0
         for profile in target_profiles:
@@ -79,7 +101,7 @@ class CredentialManager:
 
             if dry_run:
                 print(f"[DRY RUN] Would import credentials for '{pname}':")
-                print(f"  1Password Item: {pname}")
+                print(f"  Vault Item: {pname}")
                 print(f"  AWS Access Key ID: {profile['access_key_id']}")
                 print(f"  AWS Secret Key: {profile['secret_access_key'][:8]}...")
                 print()
@@ -90,7 +112,7 @@ class CredentialManager:
             try:
                 item_data = self.op.get_item(item_title)
                 if not item_data:
-                    print(f"✗ 1Password item not found: {item_title}")
+                    print(f"✗ {self.op.display_name} item not found: {item_title}")
                     continue
 
                 has_access_key = (
@@ -112,7 +134,10 @@ class CredentialManager:
                                   })
 
                 action = "Updated" if (has_access_key or has_secret_key) else "Added"
-                print(f"✓ {action} AWS credentials in 1Password: {pname} - item title: {item_title}")
+                print(
+                    f"✓ {action} AWS credentials in vault: {pname} - "
+                    f"item title: {item_title}"
+                )
                 success_count += 1
 
             except Exception as e:
@@ -134,6 +159,10 @@ class CredentialManager:
         then call sts get-caller-identity. A profile that fails the check is
         put back in the credentials file, so nothing is left half-migrated.
         """
+        if not isinstance(self.op, OnePasswordClient):
+            print(f"✗ migrate-to-1password needs --vault-type 1password "
+                  f"(current vault: {self.op.display_name})")
+            return False
         profiles = self.config.get_file_profiles()
         if profile_name:
             profiles = [p for p in profiles if p['name'] == profile_name]
@@ -146,7 +175,7 @@ class CredentialManager:
 
         if dry_run:
             print(f"[DRY RUN] Would migrate {len(profiles)} profiles to 1Password "
-                  f"vault '{self.op.vault_name}':")
+                  f"vault '{self.config.vault_name}':")
             for p in profiles:
                 title = self.passwords.get_item_title(p['name'])
                 found = self.op.get_item(title) is not None
@@ -169,6 +198,8 @@ class CredentialManager:
         return ok == len(profiles)
 
     def _migrate_profile(self, profile: dict, helper_path: str) -> bool:
+        op = self.op
+        assert isinstance(op, OnePasswordClient)  # checked by migrate_to_1password
         name = profile['name']
         # Keys sit on the profile's login item next to the console password.
         # OnePasswordClient.set_fields edits with assignments, which leave the
@@ -176,17 +207,17 @@ class CredentialManager:
         title = self.passwords.get_item_title(name)
         print(f"🔄 {name} -> 1Password item '{title}'")
         try:
-            item = self.op.get_item(title)
+            item = op.get_item(title)
             if item is None:
-                item = self.op.create_item(title)
+                item = op.create_item(title)
                 print(f"  ✓ Created item '{title}'")
             item_id = item['id']
-            self.op.set_access_key(
+            op.set_access_key(
                 item_id, profile['access_key_id'], profile['secret_access_key'],
                 credential_import_date=datetime.now().isoformat(),
                 current_access_key_id=profile['access_key_id'],
             )
-            stored = self.op.get_access_key(item_id)
+            stored = op.get_access_key(item_id)
         except (subprocess.CalledProcessError, RuntimeError) as e:
             print(f"  ✗ Could not store keys in 1Password: {e}")
             return False
@@ -196,7 +227,7 @@ class CredentialManager:
         print("  ✓ Stored and verified key pair in 1Password")
 
         command = build_creds_helper_command(
-            helper_path, self.op.vault_name, item_id, self.op_account
+            helper_path, op.vault_name, item_id, self.op_account
         )
         self._set_credential_process(name, command)
         self._remove_from_credentials_file(name)
@@ -278,6 +309,104 @@ class CredentialManager:
         if result.returncode != 0:
             print(f"    {result.stderr.strip()}")
         return result.returncode == 0
+
+    def batch_update(
+        self,
+        operation: str,
+        excluded_profiles: list[str] | None = None,
+        dry_run: bool = False,
+    ) -> bool:
+        """Run password and/or access-key maintenance for selected profiles."""
+        valid_operations = {"password", "access-key", "both"}
+        if operation not in valid_operations:
+            print(
+                f"✗ Invalid batch operation '{operation}'. "
+                "Choose password, access-key, or both."
+            )
+            return False
+
+        profiles = self.config.get_aws_profiles()
+        profile_names = [profile["name"] for profile in profiles]
+        excluded = list(dict.fromkeys(excluded_profiles or []))
+        unknown_exclusions = [name for name in excluded if name not in profile_names]
+        if unknown_exclusions:
+            print(
+                "✗ Unknown profile exclusion(s): "
+                + ", ".join(unknown_exclusions)
+            )
+            return False
+
+        excluded_set = set(excluded)
+        candidate_names = [name for name in profile_names if name not in excluded_set]
+        if not candidate_names:
+            print("✗ No profiles remain after applying exclusions")
+            return False
+
+        # Profiles with no vault mapping are skipped rather than attempted.
+        # An unmapped profile is typically an alias of a mapped one (e.g. the
+        # 'default' section), so operating on it would rotate the same IAM user
+        # twice and strand credentials the alias still points at.
+        # A profile migrated to 1Password names its own item ID, so it counts
+        # as mapped without an entry in the mapping file.
+        loaded = self.config.load_profile_mappings()
+        migrated = {p['name']: p for p in profiles if p.get('source') == '1password'}
+        if loaded is None and not migrated:
+            print("✗ Cannot read the profile mapping file; refusing to run a batch")
+            return False
+        mappings: dict[str, object] = {**(loaded or {}), **migrated}
+
+        selected_names = [name for name in candidate_names if name in mappings]
+        unmapped_names = [name for name in candidate_names if name not in mappings]
+        if not selected_names:
+            print("✗ No selected profile has a vault mapping")
+            return False
+
+        operations = [operation] if operation != "both" else ["password", "access-key"]
+        total_operations = len(selected_names) * len(operations)
+        successful_operations = 0
+        failed_profiles: list[str] = []
+
+        print(
+            f"🔄 Running batch '{operation}' for {len(selected_names)} profile(s)"
+        )
+        if excluded:
+            print(f"Excluded profiles: {', '.join(excluded)}")
+        if unmapped_names:
+            print(
+                f"Skipped (no vault mapping): {', '.join(unmapped_names)}"
+            )
+        if dry_run:
+            print("[DRY RUN] No changes will be made")
+
+        for profile_name in selected_names:
+            profile_succeeded = True
+            print(f"\n📍 Processing {profile_name}")
+            for current_operation in operations:
+                try:
+                    if current_operation == "password":
+                        succeeded = self.passwords.update_profile(profile_name, dry_run)
+                    else:
+                        succeeded = self.access_keys.refresh_key(profile_name, dry_run)
+                except Exception as error:
+                    print(f"✗ {current_operation} failed for {profile_name}: {error}")
+                    succeeded = False
+
+                if succeeded:
+                    successful_operations += 1
+                else:
+                    profile_succeeded = False
+                    if current_operation == "password" and operation == "both":
+                        break
+
+            if not profile_succeeded:
+                failed_profiles.append(profile_name)
+
+        print("\n📊 Batch summary")
+        print(f"  Successful operations: {successful_operations}/{total_operations}")
+        print(f"  Profiles failed: {len(failed_profiles)}/{len(selected_names)}")
+        if failed_profiles:
+            print(f"  Failed profiles: {', '.join(failed_profiles)}")
+        return not failed_profiles
 
     def quarterly_update(self, password_max_age: int | None = None,
                           access_key_max_age: int | None = None,
