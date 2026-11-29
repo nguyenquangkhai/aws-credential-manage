@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "aws-credential-manager"
-version = "1.0.0"
+version = "2.0.0"
 description = "A comprehensive tool for automating AWS IAM credential management with 1Password integration"
 readme = "README.md"
 license = "MIT"
