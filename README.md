@@ -124,6 +124,32 @@ Processing continues after a profile failure, prints a final summary, and
 exits non-zero if any selected operation fails. Use an active 1Password CLI
 session and valid AWS CLI profiles before running a non-dry-run command.
 
+### Terminal UI and Menu Bar
+
+```bash
+uv sync --extra ui                                    # textual + rumps
+
+python3 aws_credential_updater.py tui                 # manage profiles, batches, schedule
+python3 aws_credential_updater.py menubar             # status in the macOS menu bar
+python3 aws_credential_updater.py menubar --install-login-item   # start it at login
+```
+
+The terminal UI shows each profile's password and access-key age against the
+90-day policy, rotates a single profile (`p` password, `k` access key) or a
+batch, and loads, unloads or runs the quarterly schedule. Every change asks for
+confirmation first.
+
+![Terminal UI: profile ages](docs/images/tui-profiles.png)
+
+![Terminal UI: schedule](docs/images/tui-schedule.png)
+
+The menu bar only reads: it counts profiles due for rotation, re-checks every
+six hours, notifies when a profile becomes due, and opens the terminal UI.
+
+![Menu bar status](docs/images/menubar.png)
+
+_Screenshots use made-up profiles._
+
 ## Documentation
 
 See [CLAUDE.md](CLAUDE.md) for comprehensive usage documentation, including:
