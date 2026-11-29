@@ -37,7 +37,7 @@ A comprehensive tool for automating AWS IAM credential management, integrating w
 
 ### Installation
 1. Clone this repository
-2. Configure your profile mappings in `profile_mapping.json`
+2. Optional: map profiles to differently named 1Password items in `profile_mapping.json`. Without an entry, the item title is the profile name, and migrated profiles use the item ID from `~/.aws/config`
 3. (Optional) Copy `.env.example` to `.env` to configure per-machine settings
 4. Set up automation: `./setup_quarterly_automation.sh`
 
@@ -74,7 +74,7 @@ See [CLAUDE.md](CLAUDE.md) for comprehensive usage documentation, including:
 ## Architecture
 
 - **Main Script**: `aws_credential_updater.py` - Core functionality
-- **Configuration**: `profile_mapping.json` - AWS profile to 1Password mappings
+- **Configuration**: `profile_mapping.json` (optional) - AWS profile to 1Password item titles that differ from the profile name
 - **Automation**: macOS Launch Agent with quarterly scheduling
 - **Logging**: Comprehensive audit trail with email notifications
 

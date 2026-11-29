@@ -16,7 +16,15 @@ class PasswordManager:
         self.config = config
     
     def get_item_title(self, profile_name: str) -> str:
-        """Get the 1Password item title for a given AWS profile name."""
+        """Get the 1Password item reference (title or ID) for an AWS profile.
+
+        A profile migrated to 1Password already names its item ID in its
+        credential_process line, so it needs no mapping entry. Otherwise use
+        profile_mapping.json, then fall back to the profile name.
+        """
+        for profile in self.config.get_op_profiles():
+            if profile['name'] == profile_name:
+                return str(profile['item_id'])
         mapping = self.config.get_profile_mapping(profile_name)
         if mapping and 'onepassword_title' in mapping:
             return mapping['onepassword_title']

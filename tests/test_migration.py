@@ -176,3 +176,17 @@ class TestSetFields:
         assert '--template' not in ' '.join(cmd)
         assert 'aws_access_key_id[text]=AKIANEW' in cmd
         assert 'aws_secret_access_key[password]=topsecret' in cmd
+
+
+class TestItemLookup:
+    def test_migrated_profile_uses_item_id_without_mapping(self, aws_dir, monkeypatch):
+        (aws_dir / "config").write_text(
+            "[profile dev]\ncredential_process = /x/aws-op-creds AWS item123 acct\n"
+        )
+        mgr = CredentialManager(
+            str(aws_dir / "credentials"), "AWS", None, str(aws_dir / "config")
+        )
+        monkeypatch.setenv("PROFILE_MAPPING_FILE", str(aws_dir / "missing.json"))
+
+        assert mgr.passwords.get_item_title('dev') == 'item123'
+        assert mgr.passwords.get_item_title('not-migrated') == 'not-migrated'

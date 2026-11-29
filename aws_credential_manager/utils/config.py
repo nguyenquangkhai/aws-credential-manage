@@ -83,8 +83,7 @@ class ConfigManager:
         """Return the 1Password mapping entry for a profile, or None."""
         mapping_path = self.get_mapping_path()
         if not os.path.exists(mapping_path):
-            print(f"⚠ Profile mapping file not found: {mapping_path}")
-            return None
+            return None  # optional: titles default to the profile name
         try:
             with open(mapping_path, encoding="utf-8") as f:
                 mapping_data = json.load(f)
