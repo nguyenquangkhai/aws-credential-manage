@@ -146,6 +146,22 @@ continues after individual failures, prints an aggregate summary, and exits
 non-zero if any selected operation fails. Passwords and secret access keys are
 never printed.
 
+### Terminal UI and Menu Bar
+```bash
+uv sync --extra ui                                  # textual + rumps (core stays stdlib-only)
+
+python3 aws_credential_updater.py tui               # ages, rotate (p/k), batch, schedule tabs
+python3 aws_credential_updater.py menubar           # read-only status item; opens the TUI
+python3 aws_credential_updater.py menubar --install-login-item   # start at login
+```
+
+Both front ends sit on `core/status.py` (age snapshot, cached without secrets in
+`~/.cache/aws-credential-manager/status.json`) and `integrations/launchd.py`
+(quarterly agent state, next/last run). Manager `print()` output is routed
+per thread via `status.capture_output`, so the UI never writes to the terminal
+directly. Every credential-changing action in the TUI goes through a confirm
+dialog; the menu bar never rotates anything.
+
 ## Dependencies and Prerequisites
 
 ### Required Tools

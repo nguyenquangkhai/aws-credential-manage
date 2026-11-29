@@ -60,6 +60,10 @@ test = [
     "freezegun>=1.4.0",
     "testfixtures>=8.0.0",
 ]
+ui = [
+    "rumps>=0.4.0 ; sys_platform == 'darwin'",
+    "textual>=0.80",
+]
 
 [project.urls]
 Homepage = "https://github.com/nguyenquangkhai/aws-credential-manage"
@@ -140,3 +144,7 @@ exclude_lines = [
     "raise NotImplementedError",
     "if __name__ == .__main__.:",
 ]
+
+[[tool.mypy.overrides]]
+module = ["rumps"]
+ignore_missing_imports = true
