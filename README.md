@@ -78,10 +78,39 @@ See [CLAUDE.md](CLAUDE.md) for comprehensive usage documentation, including:
 - **Automation**: macOS Launch Agent with quarterly scheduling
 - **Logging**: Comprehensive audit trail with email notifications
 
+## Keeping access keys in 1Password
+
+`migrate-to-1password` moves access keys out of `~/.aws/credentials`:
+
+```bash
+python3 aws_credential_updater.py --op-account my.1password.com --dry-run migrate-to-1password
+python3 aws_credential_updater.py --op-account my.1password.com migrate-to-1password [profile]
+```
+
+For each profile it stores `aws_access_key_id` / `aws_secret_access_key` on the
+profile's 1Password item, reads them back, installs `~/.local/bin/aws-op-creds`
+and points the profile at it in `~/.aws/config`:
+
+```ini
+[profile my-profile]
+credential_process = /Users/me/.local/bin/aws-op-creds AWS <item-id> my.1password.com
+```
+
+It then removes the profile from the credentials file and runs
+`aws sts get-caller-identity`. A profile that fails the check goes back to the
+credentials file. Key rotation writes new keys to 1Password for migrated profiles.
+
+Each `aws` call runs `op inject`, adding about 1.5s, and the first call in a
+session asks for Touch ID.
+
+Items are edited only with assignment statements (`label[type]=value`). Never
+edit them through a JSON template (`--template` or stdin): `op` drops the item's
+passkey, and the CLI JSON does not show passkeys, so there is no way to notice.
+
 ## Security
 
-- Access keys stored only in `~/.aws/credentials` (not in 1Password)
-- Automatic credential backup before changes
+- Access keys live in 1Password and reach the AWS CLI/SDKs through `credential_process`
+- Profiles not yet migrated keep their keys in `~/.aws/credentials`, backed up before rotation
 - Comprehensive error handling with rollback capabilities
 - No secrets logged or exposed in error messages
 

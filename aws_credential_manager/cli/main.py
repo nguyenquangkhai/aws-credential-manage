@@ -6,6 +6,8 @@ import sys
 from ..core.credential_manager import CredentialManager
 from ..utils.config import (
     DEFAULT_ACCESS_KEY_MAX_AGE,
+    DEFAULT_CREDS_HELPER_PATH,
+    DEFAULT_OP_ACCOUNT,
     DEFAULT_PASSWORD_MAX_AGE,
     DEFAULT_VAULT,
 )
@@ -20,6 +22,12 @@ def main() -> int:
         '--vault',
         default=DEFAULT_VAULT,
         help=f'1Password vault name (default: {DEFAULT_VAULT})',
+    )
+    parser.add_argument(
+        '--op-account',
+        default=DEFAULT_OP_ACCOUNT,
+        help='1Password account (sign-in address or ID) when several are signed in '
+             '(default: $OP_ACCOUNT)',
     )
     parser.add_argument(
         '--dry-run', action='store_true',
@@ -68,6 +76,21 @@ def main() -> int:
     # Import all credentials
     subparsers.add_parser(
         'import-all-credentials', help='Import all AWS credentials to 1Password'
+    )
+
+    # Move access keys from ~/.aws/credentials into 1Password
+    migrate_parser = subparsers.add_parser(
+        'migrate-to-1password',
+        help='Move access keys from ~/.aws/credentials into 1Password '
+             '(profiles then read them via credential_process)',
+    )
+    migrate_parser.add_argument(
+        'profile_name', nargs='?',
+        help='Profile to migrate (default: every profile in the credentials file)',
+    )
+    migrate_parser.add_argument(
+        '--helper-path', default=DEFAULT_CREDS_HELPER_PATH,
+        help=f'Where to install the aws-op-creds helper (default: {DEFAULT_CREDS_HELPER_PATH})',
     )
 
     # Refresh access key for single profile
@@ -122,7 +145,7 @@ def main() -> int:
         parser.print_help()
         return 1
 
-    mgr = CredentialManager(args.credentials_path, args.vault)
+    mgr = CredentialManager(args.credentials_path, args.vault, args.op_account)
 
     try:
         if args.command == 'list':
@@ -152,6 +175,11 @@ def main() -> int:
             if not mgr.check_op_session():
                 return 1
             mgr.import_credentials(None, args.dry_run)
+        elif args.command == 'migrate-to-1password':
+            if not mgr.check_op_session():
+                return 1
+            ok = mgr.migrate_to_1password(args.profile_name, args.dry_run, args.helper_path)
+            return 0 if ok else 1
         elif args.command == 'refresh-access-key':
             if not mgr.check_op_session():
                 return 1

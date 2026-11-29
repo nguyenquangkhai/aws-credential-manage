@@ -5,6 +5,7 @@ import os
 import subprocess
 import time
 from datetime import datetime
+from typing import cast
 
 from ..integrations.aws_client import AWSClient
 from ..integrations.onepassword import OnePasswordClient
@@ -34,12 +35,8 @@ class AccessKeyManager:
                 return None
 
             # Get the current access key being used
-            current_profiles = self.config.get_aws_profiles()
-            current_access_key_id = None
-            for profile in current_profiles:
-                if profile['name'] == profile_name:
-                    current_access_key_id = profile['access_key_id']
-                    break
+            profile = self._find_profile(profile_name)
+            current_access_key_id = self._current_access_key_id(profile) if profile else None
 
             current_key_info = None
             for key in access_keys:
@@ -79,6 +76,23 @@ class AccessKeyManager:
         except Exception as e:
             print(f"✗ Error checking access key age for {profile_name}: {e}")
             return None
+
+    def _find_profile(self, profile_name: str) -> dict | None:
+        for profile in self.config.get_aws_profiles():
+            if profile['name'] == profile_name:
+                return profile
+        return None
+
+    @staticmethod
+    def _op_for(profile: dict) -> OnePasswordClient:
+        """1Password client for the vault/account a profile's helper points at."""
+        return OnePasswordClient(profile['vault'], profile.get('account'))
+
+    def _current_access_key_id(self, profile: dict) -> str | None:
+        if profile['source'] == '1password':
+            access_key_id, _ = self._op_for(profile).get_access_key(profile['item_id'])
+            return access_key_id
+        return cast("str | None", profile.get('access_key_id'))
 
     def _update_credentials_file(self, profile_name: str, new_access_key_id: str,
                                   new_secret_key: str) -> bool:
@@ -135,6 +149,20 @@ class AccessKeyManager:
             )
             return False
 
+    def _restore_op_key(self, profile: dict,
+                        old_pair: tuple[str | None, str | None]) -> None:
+        """Put the previous key pair back on the 1Password item after a failed rotation."""
+        old_id, old_secret = old_pair
+        if not old_id or not old_secret:
+            print("  ⚠️ No previous key pair recorded in 1Password to restore")
+            return
+        try:
+            self._op_for(profile).set_access_key(profile['item_id'], old_id, old_secret)
+            print(f"  ✓ Restored previous access key {old_id} in 1Password")
+        except (subprocess.CalledProcessError, RuntimeError) as e:
+            print(f"  ✗ Could not restore previous access key in 1Password: {e}")
+            print(f"    Old key {old_id} is still active in AWS; re-import it manually")
+
     def _test_new_credentials(self, profile_name: str, max_retries: int = 5,
                                initial_delay: int = 2) -> bool:
         """Test new credentials with exponential backoff retry."""
@@ -184,15 +212,15 @@ class AccessKeyManager:
         """Refresh (recreate) AWS access key for a profile with rollback support."""
         credentials_path = self.config.credentials_path
 
-        if not os.path.exists(credentials_path):
-            print(f"✗ AWS credentials file not found: {credentials_path}")
+        profile = self._find_profile(profile_name)
+        if profile is None:
+            print(
+                f"✗ Profile '{profile_name}' not found in {credentials_path} "
+                f"or as a 1Password-backed profile in {self.config.aws_config_path}"
+            )
             return False
-
-        config = configparser.ConfigParser()
-        config.read(credentials_path)
-        if not config.has_section(profile_name):
-            print(f"✗ Profile '{profile_name}' not found in credentials file")
-            return False
+        in_op = profile['source'] == '1password'
+        store = "1Password" if in_op else credentials_path
 
         if dry_run:
             print(f"[DRY RUN] Would refresh AWS access key for '{profile_name}':")
@@ -200,15 +228,11 @@ class AccessKeyManager:
             print("  Actions:")
             print("    1. Get current user info and access keys")
             print("    2. Create new access key pair")
-            print("    3. Update local credentials file (~/.aws/credentials)")
+            print(f"    3. Store the new key pair in {store}")
             print("    4. Wait for AWS credential propagation (3 seconds + retry logic)")
             print("    5. Test new credentials (up to 5 attempts with exponential backoff)")
             print("    6. Record access key refresh metadata in 1Password")
             print("    7. Delete old access key")
-            print(
-                "  Note: Access keys will only be stored in ~/.aws/credentials "
-                "(not in 1Password)"
-            )
             print("  Safety: Automatic rollback and cleanup if any step fails")
             return True
 
@@ -235,11 +259,26 @@ class AccessKeyManager:
 
         old_access_key_id = current_keys[0]['AccessKeyId'] if current_keys else None
 
-        # Step 3: Update local credentials file
-        if not self._update_credentials_file(
-            profile_name, new_key['AccessKeyId'], new_key['SecretAccessKey']
-        ):
-            print("✗ Failed to update credentials file, cleaning up...")
+        # Step 3: Store the new key pair where the profile reads it from
+        old_secret_pair: tuple[str | None, str | None] = (None, None)
+        if in_op:
+            op_store = self._op_for(profile)
+            try:
+                old_secret_pair = op_store.get_access_key(profile['item_id'])
+                op_store.set_access_key(
+                    profile['item_id'], new_key['AccessKeyId'], new_key['SecretAccessKey']
+                )
+                print(f"✓ Stored new access key in 1Password for profile: {profile_name}")
+                stored = True
+            except (subprocess.CalledProcessError, RuntimeError) as e:
+                print(f"✗ Failed to store new access key in 1Password: {e}")
+                stored = False
+        else:
+            stored = self._update_credentials_file(
+                profile_name, new_key['AccessKeyId'], new_key['SecretAccessKey']
+            )
+        if not stored:
+            print(f"✗ Failed to update {store}, cleaning up...")
             try:
                 self.aws.delete_access_key(
                     profile_name, username, new_key['AccessKeyId']
@@ -267,10 +306,13 @@ class AccessKeyManager:
                 print(f"  ⚠️ Could not delete failed access key {new_key['AccessKeyId']}: {e}")
                 print("  Please manually delete it from the AWS console")
 
-            print("  Attempting to restore credentials from backup...")
-            if not self._restore_credentials_from_backup(profile_name):
-                print("  Please manually restore credentials from backup file:")
-                print(f"    cp {credentials_path}.backup.* {credentials_path}")
+            if in_op:
+                self._restore_op_key(profile, old_secret_pair)
+            else:
+                print("  Attempting to restore credentials from backup...")
+                if not self._restore_credentials_from_backup(profile_name):
+                    print("  Please manually restore credentials from backup file:")
+                    print(f"    cp {credentials_path}.backup.* {credentials_path}")
 
             return False
 

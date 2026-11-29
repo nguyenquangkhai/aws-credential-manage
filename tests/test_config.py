@@ -131,7 +131,10 @@ class TestConfigManager:
         assert cfg.vault_name == "Other"
 
     def test_get_aws_profiles_parses_valid_sections(self, aws_credentials_file: Path):
-        cfg = ConfigManager(credentials_path=str(aws_credentials_file))
+        cfg = ConfigManager(
+            credentials_path=str(aws_credentials_file),
+            aws_config_path=str(aws_credentials_file.parent / "no-config"),
+        )
         profiles = cfg.get_aws_profiles()
         names = {p["name"] for p in profiles}
         assert names == {"profile-one", "profile-two"}
@@ -139,17 +142,25 @@ class TestConfigManager:
     def test_get_aws_profiles_skips_sections_without_key(
         self, aws_credentials_file: Path
     ):
-        cfg = ConfigManager(credentials_path=str(aws_credentials_file))
+        cfg = ConfigManager(
+            credentials_path=str(aws_credentials_file),
+            aws_config_path=str(aws_credentials_file.parent / "no-config"),
+        )
         names = {p["name"] for p in cfg.get_aws_profiles()}
         assert "no-key-section" not in names
 
     def test_get_aws_profiles_returns_credentials(self, aws_credentials_file: Path):
-        cfg = ConfigManager(credentials_path=str(aws_credentials_file))
+        cfg = ConfigManager(
+            credentials_path=str(aws_credentials_file),
+            aws_config_path=str(aws_credentials_file.parent / "no-config"),
+        )
         one = next(p for p in cfg.get_aws_profiles() if p["name"] == "profile-one")
         assert one["access_key_id"] == "AKIAONE"
         assert one["secret_access_key"] == "secretone"
 
     def test_missing_file_raises(self, tmp_path: Path):
-        cfg = ConfigManager(credentials_path=str(tmp_path / "nope"))
+        cfg = ConfigManager(
+            credentials_path=str(tmp_path / "nope"), aws_config_path=str(tmp_path / "no-config")
+        )
         with pytest.raises(FileNotFoundError):
             cfg.get_aws_profiles()
