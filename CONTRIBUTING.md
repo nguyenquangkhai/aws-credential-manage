@@ -25,7 +25,7 @@ Thank you for your interest in contributing to AWS Credential Manager! This docu
 ### Contributing Code
 
 #### Prerequisites
-- Python 3.11+
+- Python 3.15+
 - 1Password CLI
 - AWS CLI
 - macOS (for automation features)

@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/nguyenquangkhai/aws-credential-manage/actions/workflows/ci.yml/badge.svg)](https://github.com/nguyenquangkhai/aws-credential-manage/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-blue.svg)](pyproject.toml)
+[![Python](https://img.shields.io/badge/python-3.15-blue.svg)](pyproject.toml)
 [![Code style: ruff](https://img.shields.io/badge/lint-ruff-261230.svg)](https://github.com/astral-sh/ruff)
 
 A comprehensive tool for automating AWS IAM credential management, integrating with 1Password or Bitwarden for secure password storage and featuring automatic quarterly maintenance.
@@ -30,7 +30,7 @@ A comprehensive tool for automating AWS IAM credential management, integrating w
 ## Quick Start
 
 ### Prerequisites
-- Python 3.13+ (managed via mise)
+- Python 3.15+ (managed via mise)
 - 1Password CLI (`op`) **or** Bitwarden CLI (`bw`)
 - AWS CLI configured with profiles
 - macOS (for automation features)
@@ -189,7 +189,7 @@ ruff check .
 mypy aws_credential_manager
 ```
 
-CI runs lint, type-check, and tests on Python 3.11–3.13 for every push and
+CI runs lint, type-check, and tests on Python 3.15 for every push and
 pull request. See [.github/workflows/ci.yml](.github/workflows/ci.yml).
 
 ## License

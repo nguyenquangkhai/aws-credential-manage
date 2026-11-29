@@ -10,7 +10,7 @@ This is an AWS credential management tool that automates the process of updating
 
 - **Entry Point**: `aws_credential_updater.py` - Thin wrapper delegating to the package
 - **Package**: `aws_credential_manager/` - Modular Python package
-- **Runtime**: Uses `mise.toml` for Python 3.13 version management
+- **Runtime**: Uses `mise.toml` for Python 3.15 version management
 - **Alternative invocation**: `python -m aws_credential_manager`
 
 ## Package Structure
@@ -151,7 +151,7 @@ never printed.
 ### Required Tools
 - **1Password CLI**: Must be installed and authenticated (`op signin`)
 - **AWS CLI**: Required for IAM operations (`aws configure` for each profile)
-- **Python 3.13**: Managed via mise
+- **Python 3.15**: Managed via mise
 
 ### Authentication Requirements
 - 1Password CLI session must be active
