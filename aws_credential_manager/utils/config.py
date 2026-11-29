@@ -3,6 +3,7 @@
 import configparser
 import json
 import os
+import shlex
 from pathlib import Path
 
 # Project root = repository root (two levels up from this file:
@@ -56,6 +57,13 @@ DEFAULT_VAULT_TYPE = os.environ.get("DEFAULT_VAULT_TYPE", "1password")
 # Profile mapping filename (env-overridable).
 PROFILE_MAPPING_FILE = os.environ.get("PROFILE_MAPPING_FILE", "profile_mapping.json")
 
+# 1Password account (sign-in address or ID) used when several are signed in.
+DEFAULT_OP_ACCOUNT = os.environ.get("OP_ACCOUNT") or None
+
+# Where migrate-to-1password installs the credential_process helper.
+DEFAULT_CREDS_HELPER_PATH = os.path.expanduser("~/.local/bin/aws-op-creds")
+CREDS_HELPER_NAME = "aws-op-creds"
+
 # Password generation settings
 DEFAULT_PASSWORD_LENGTH = 18
 
@@ -63,8 +71,10 @@ DEFAULT_PASSWORD_LENGTH = 18
 class ConfigManager:
     """Manages configuration for AWS credential manager."""
 
-    def __init__(self, credentials_path: str | None = None, vault_name: str = DEFAULT_VAULT):
+    def __init__(self, credentials_path: str | None = None, vault_name: str = DEFAULT_VAULT,
+                 aws_config_path: str | None = None):
         self.credentials_path = credentials_path or os.path.expanduser("~/.aws/credentials")
+        self.aws_config_path = aws_config_path or os.path.expanduser("~/.aws/config")
         self.vault_name = vault_name
 
     def get_mapping_path(self) -> str:
@@ -80,8 +90,7 @@ class ConfigManager:
         """
         mapping_path = self.get_mapping_path()
         if not os.path.exists(mapping_path):
-            print(f"⚠ Profile mapping file not found: {mapping_path}")
-            return None
+            return None  # optional: titles default to the profile name
         try:
             with open(mapping_path, encoding="utf-8") as f:
                 mapping_data = json.load(f)
@@ -105,12 +114,12 @@ class ConfigManager:
         return None
 
 
-    def get_aws_profiles(self) -> list[dict]:
-        """Parse AWS credentials file and extract profile names."""
+    def get_file_profiles(self) -> list[dict]:
+        """Profiles whose access keys sit in the AWS credentials file."""
         if not os.path.exists(self.credentials_path):
-            raise FileNotFoundError(f"AWS credentials file not found: {self.credentials_path}")
+            return []
 
-        config = configparser.ConfigParser()
+        config = configparser.ConfigParser(interpolation=None)
         config.read(self.credentials_path)
 
         profiles = []
@@ -118,8 +127,82 @@ class ConfigManager:
             if config.has_option(section, 'aws_access_key_id'):
                 profiles.append({
                     'name': section,
+                    'source': 'file',
                     'access_key_id': config.get(section, 'aws_access_key_id'),
                     'secret_access_key': config.get(section, 'aws_secret_access_key')
                 })
-
         return profiles
+
+    def get_op_profiles(self) -> list[dict]:
+        """Profiles whose credential_process reads the keys from 1Password."""
+        if not os.path.exists(self.aws_config_path):
+            return []
+
+        config = configparser.ConfigParser(interpolation=None)
+        config.read(self.aws_config_path)
+
+        profiles = []
+        for section in config.sections():
+            if not config.has_option(section, 'credential_process'):
+                continue
+            ref = parse_creds_helper_command(config.get(section, 'credential_process'))
+            if ref is None:
+                continue
+            profiles.append({
+                'name': config_section_to_profile(section),
+                'source': '1password',
+                **ref,
+            })
+        return profiles
+
+    def get_aws_profiles(self) -> list[dict]:
+        """All profiles with long-lived keys, from the file or from 1Password.
+
+        A profile still in the credentials file wins, because the AWS CLI
+        prefers static keys there over credential_process.
+        """
+        file_profiles = self.get_file_profiles()
+        op_profiles = self.get_op_profiles()
+        if not file_profiles and not op_profiles:
+            raise FileNotFoundError(
+                f"No access-key profiles in {self.credentials_path} "
+                f"or 1Password-backed profiles in {self.aws_config_path}"
+            )
+        names = {p['name'] for p in file_profiles}
+        return file_profiles + [p for p in op_profiles if p['name'] not in names]
+
+
+def config_section_to_profile(section: str) -> str:
+    """Map an ~/.aws/config section name to its profile name."""
+    if section.startswith('profile '):
+        return section[len('profile '):].strip()
+    return section
+
+
+def profile_to_config_section(profile: str) -> str:
+    """Map a profile name to its ~/.aws/config section name."""
+    return profile if profile == 'default' else f'profile {profile}'
+
+
+def build_creds_helper_command(helper_path: str, vault: str, item_id: str,
+                               account: str | None) -> str:
+    """Build the credential_process value for a 1Password-backed profile."""
+    parts = [helper_path, vault, item_id]
+    if account:
+        parts.append(account)
+    return ' '.join(shlex.quote(p) for p in parts)
+
+
+def parse_creds_helper_command(value: str) -> dict | None:
+    """Return {'vault', 'item_id', 'account'} when value calls aws-op-creds."""
+    try:
+        parts = shlex.split(value)
+    except ValueError:
+        return None
+    if len(parts) < 3 or os.path.basename(parts[0]) != CREDS_HELPER_NAME:
+        return None
+    return {
+        'vault': parts[1],
+        'item_id': parts[2],
+        'account': parts[3] if len(parts) > 3 else None,
+    }

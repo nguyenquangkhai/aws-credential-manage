@@ -1,0 +1,33 @@
+#!/bin/sh
+# AWS credential_process helper: prints an access key pair stored in 1Password
+# in the JSON shape the AWS CLI and SDKs expect, so no key lives on disk.
+#
+# Usage (in ~/.aws/config):
+#   [profile my-profile]
+#   credential_process = /path/to/aws-op-creds <vault> <item-id> [account]
+#
+# The item needs the fields `aws_access_key_id` and `aws_secret_access_key`.
+# `migrate-to-1password` writes those fields and this config line for you.
+set -eu
+
+if [ "$#" -lt 2 ]; then
+  echo "usage: aws-op-creds <vault> <item-id> [account]" >&2
+  exit 2
+fi
+
+OP="${OP_BIN:-@OP_BIN@}"
+case "$OP" in
+  @*@) OP=op ;; # placeholder not substituted at install time
+esac
+
+vault=$1
+item=$2
+
+# op inject resolves the references in one call, so a single unlock covers both.
+printf '{"Version":1,"AccessKeyId":"{{ op://%s/%s/aws_access_key_id }}","SecretAccessKey":"{{ op://%s/%s/aws_secret_access_key }}"}\n' \
+  "$vault" "$item" "$vault" "$item" |
+  if [ "$#" -ge 3 ] && [ -n "$3" ]; then
+    "$OP" inject --account "$3"
+  else
+    "$OP" inject
+  fi

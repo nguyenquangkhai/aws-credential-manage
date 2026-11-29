@@ -4,7 +4,7 @@ import subprocess
 from datetime import datetime
 
 from ..integrations.aws_client import AWSClient
-from ..integrations.onepassword import OnePasswordError
+from ..integrations.onepassword import OnePasswordClient, OnePasswordError
 from ..integrations.vault_protocol import PasswordVault
 from ..utils.config import DEFAULT_PASSWORD_MAX_AGE, ConfigManager
 
@@ -43,7 +43,16 @@ class PasswordManager:
         self.config = config
 
     def get_item_title(self, profile_name: str) -> str:
-        """Get the vault item title for a given AWS profile name."""
+        """Get the vault item reference (title or ID) for an AWS profile.
+
+        A profile migrated to 1Password already names its item ID in its
+        credential_process line, so it needs no mapping entry. Otherwise use
+        profile_mapping.json, then fall back to the profile name.
+        """
+        if isinstance(self.op, OnePasswordClient):
+            for profile in self.config.get_op_profiles():
+                if profile['name'] == profile_name:
+                    return str(profile['item_id'])
         mapping = self.config.get_profile_mapping(profile_name)
         item_title = mapping.get('onepassword_title') if mapping else None
         if isinstance(item_title, str):

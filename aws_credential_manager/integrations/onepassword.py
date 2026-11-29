@@ -35,8 +35,12 @@ class OnePasswordClient:
 
     display_name = "1Password"
 
-    def __init__(self, vault_name: str = DEFAULT_VAULT):
+    def __init__(self, vault_name: str = DEFAULT_VAULT, account: str | None = None):
         self.vault_name = vault_name
+        self.account = account
+
+    def _account_args(self) -> list[str]:
+        return ['--account', self.account] if self.account else []
 
     def check_session(self) -> bool:
         """Check if 1Password CLI session is active."""
@@ -59,7 +63,8 @@ class OnePasswordClient:
         result = subprocess.run([
             'op', 'item', 'get', title,
             '--vault', self.vault_name,
-            '--format', 'json'
+            '--format', 'json',
+            *self._account_args(),
         ], capture_output=True, text=True)
 
         if result.returncode == 0:
@@ -78,6 +83,7 @@ class OnePasswordClient:
             'op', 'item', 'get', title,
             '--vault', self.vault_name,
             '--otp',
+            *self._account_args(),
         ], capture_output=True, text=True)
         if result.returncode == 0:
             return result.stdout.strip()
@@ -94,7 +100,7 @@ class OnePasswordClient:
         For typed fields use the 1Password notation in the key:
             edit_item("my-item", **{"field[text]": "value"})
         """
-        cmd = ['op', 'item', 'edit', title, '--vault', self.vault_name]
+        cmd = ['op', 'item', 'edit', title, '--vault', self.vault_name, *self._account_args()]
         for key, value in fields.items():
             cmd.append(f'{key}={value}')
         subprocess.run(cmd, check=True, capture_output=True)
@@ -106,10 +112,60 @@ class OnePasswordClient:
             'op', 'item', 'edit', title,
             '--vault', self.vault_name,
             f'--generate-password={recipe}',
+            *self._account_args(),
         ]
         for key, value in extra_fields.items():
             cmd.append(f'{key}={value}')
         subprocess.run(cmd, check=True, capture_output=True)
+
+    def create_item(self, title: str) -> dict:
+        """Create an empty Login item to hold a profile's access keys."""
+        result = subprocess.run([
+            'op', 'item', 'create',
+            '--category', 'login',
+            '--title', title,
+            '--vault', self.vault_name,
+            '--format', 'json',
+            *self._account_args(),
+        ], capture_output=True, text=True, check=True)
+        return cast(dict, json.loads(result.stdout))
+
+    def set_fields(self, item_id: str, fields: dict[str, tuple[str, str]]) -> None:
+        """Set custom fields with assignment statements.
+
+        ``fields`` maps label -> (type, value), type being STRING or CONCEALED.
+        Never edit through a JSON template (stdin or --template): op drops any
+        passkey on the item, and the CLI JSON does not show passkeys, so there
+        is no way to detect one first. Assignment statements leave the rest of
+        the item, passkeys included, untouched.
+        """
+        op_types = {'STRING': 'text', 'CONCEALED': 'password'}
+        cmd = ['op', 'item', 'edit', item_id, '--vault', self.vault_name,
+               *self._account_args()]
+        for label, (field_type, value) in fields.items():
+            cmd.append(f'{_escape_label(label)}[{op_types[field_type]}]={value}')
+        subprocess.run(cmd, capture_output=True, text=True, check=True)
+
+    def get_access_key(self, item_id: str) -> tuple[str | None, str | None]:
+        """Return (access_key_id, secret_access_key) stored on an item."""
+        item = self.get_item(item_id)
+        if item is None:
+            return None, None
+        return (
+            self.get_field_value(item, 'aws_access_key_id'),
+            self.get_field_value(item, 'aws_secret_access_key'),
+        )
+
+    def set_access_key(self, item_id: str, access_key_id: str, secret_access_key: str,
+                       **extra_text_fields: str) -> None:
+        """Store an access key pair (plus optional text metadata) on an item."""
+        fields = {
+            'aws_access_key_id': ('STRING', access_key_id),
+            'aws_secret_access_key': ('CONCEALED', secret_access_key),
+        }
+        for label, value in extra_text_fields.items():
+            fields[label] = ('STRING', value)
+        self.set_fields(item_id, fields)
 
     def get_field_value(self, item_data: dict, label: str) -> str | None:
         """Extract a field value from 1Password item data by label."""
@@ -141,3 +197,10 @@ class OnePasswordClient:
             j = secrets.randbelow(i + 1)
             password_chars[i], password_chars[j] = password_chars[j], password_chars[i]
         return ''.join(password_chars)
+
+
+def _escape_label(label: str) -> str:
+    """Escape characters op treats as syntax in an assignment's field name."""
+    for ch in ('\\', '.', '=', '['):
+        label = label.replace(ch, '\\' + ch)
+    return label
