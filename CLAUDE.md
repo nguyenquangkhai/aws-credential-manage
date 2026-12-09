@@ -119,6 +119,12 @@ python3 aws_credential_updater.py --dry-run quarterly-update
 ./batch_credentials.sh access-key
 ./batch_credentials.sh both
 
+# Rotate passwords and access keys for only these profiles
+./batch_credentials.sh both --profile dev --profile staging
+
+# Preview that selection without changing credentials
+./batch_credentials.sh both --profile dev --profile staging --dry-run
+
 # Skip one or more profiles
 ./batch_credentials.sh both --exclude profile-a --exclude profile-b
 
@@ -126,7 +132,7 @@ python3 aws_credential_updater.py --dry-run quarterly-update
 ./batch_credentials.sh both --dry-run
 
 # Direct Python form; global --dry-run precedes the command
-python3 aws_credential_updater.py batch-update both
+python3 aws_credential_updater.py batch-update both --profile dev --profile staging
 python3 aws_credential_updater.py --dry-run batch-update password --exclude profile-a
 ```
 
@@ -137,6 +143,12 @@ profile — are skipped and listed in the output. This is a safety guard: an ali
 shares an IAM user with its real profile, so operating on both would rotate the
 same user twice and strand the credentials the alias still points at. The batch
 aborts outright if the mapping file is missing or unparseable.
+
+Repeat `--profile PROFILE` to limit a batch to named profiles; omitting it keeps
+all eligible profiles selected. Profiles run once in configuration order.
+Exclusions apply after selection and win on overlap. Unknown selections abort
+before rotation, and an empty final selection fails. Explicitly selected profiles
+still need a vault mapping or migrated 1Password metadata.
 
 The `--exclude` option may be repeated and is validated against the credentials
 file, so excluding an auto-skipped profile is still accepted. The `both`

@@ -99,6 +99,12 @@ skip further profiles, and use `--dry-run` to preview changes.
 # Rotate passwords for every configured profile
 ./batch_credentials.sh password
 
+# Rotate passwords and access keys for only these profiles
+./batch_credentials.sh both --profile dev --profile staging
+
+# Preview that selection without changing credentials
+./batch_credentials.sh both --profile dev --profile staging --dry-run
+
 # Refresh access keys while skipping selected profiles
 ./batch_credentials.sh access-key --exclude profile-a --exclude profile-b
 
@@ -109,7 +115,7 @@ skip further profiles, and use `--dry-run` to preview changes.
 The equivalent direct Python commands are:
 
 ```bash
-python3 aws_credential_updater.py batch-update password
+python3 aws_credential_updater.py batch-update password --profile dev --profile staging
 python3 aws_credential_updater.py batch-update access-key --exclude profile-a
 python3 aws_credential_updater.py --dry-run batch-update both
 ```
@@ -117,8 +123,12 @@ python3 aws_credential_updater.py --dry-run batch-update both
 `password` rotates IAM console passwords and synchronizes them with 1Password.
 `access-key` replaces AWS access keys and updates the local credentials file.
 `both` runs the password rotation before the access-key refresh for each
-profile. All configured profiles are selected by default, and `--exclude` may
-be repeated.
+profile. All eligible profiles are selected by default. Repeat `--profile PROFILE`
+to limit the batch to specific profiles. Repeat `--exclude PROFILE` to skip profiles;
+exclusions win when a profile is also selected. Profiles run once in configuration
+order, even when named repeatedly. Unknown selections or exclusions abort the
+whole batch before rotation; an empty final selection also fails. The vault
+mapping safeguards still apply to explicitly selected profiles.
 
 Processing continues after a profile failure, prints a final summary, and
 exits non-zero if any selected operation fails. Use an active 1Password CLI
