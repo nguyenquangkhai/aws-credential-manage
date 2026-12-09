@@ -160,6 +160,13 @@ def main(argv: list[str] | None = None) -> int:
         help='Credential operation to run',
     )
     batch_parser.add_argument(
+        '--profile',
+        dest='included_profiles',
+        action='append',
+        metavar='PROFILE',
+        help='Only process this profile; may be repeated (default: all eligible profiles)',
+    )
+    batch_parser.add_argument(
         '--exclude',
         dest='excluded_profiles',
         action='append',
@@ -261,6 +268,7 @@ def main(argv: list[str] | None = None) -> int:
                 args.operation,
                 args.excluded_profiles,
                 args.dry_run,
+                included_profiles=args.included_profiles,
             ) else 1
     except Exception as e:
         print(f"Error: {e}")

@@ -14,7 +14,8 @@ Operations:
   both               Run both operations
 
 Options:
-  --exclude PROFILE  Skip a configured profile; may be repeated
+  --profile PROFILE  Only process named profiles; may be repeated (default: all)
+  --exclude PROFILE  Skip a configured profile, even if selected; may be repeated
   --dry-run          Show planned operations without changing credentials
   -h, --help         Show this help
 EOF
@@ -36,12 +37,12 @@ dry_run=false
 python_args=("batch-update" "$operation")
 while (($#)); do
     case "$1" in
-        --exclude)
-            if (($# < 2)) || [[ -z "$2" ]]; then
-                echo "error: --exclude requires a profile name" >&2
+        --profile|--exclude)
+            if (($# < 2)) || [[ -z "$2" || "$2" == --* ]]; then
+                echo "error: $1 requires a profile name" >&2
                 exit 2
             fi
-            python_args+=("--exclude" "$2")
+            python_args+=("$1" "$2")
             shift 2
             ;;
         --dry-run)

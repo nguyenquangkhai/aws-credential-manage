@@ -315,8 +315,13 @@ class CredentialManager:
         operation: str,
         excluded_profiles: list[str] | None = None,
         dry_run: bool = False,
+        included_profiles: list[str] | None = None,
     ) -> bool:
-        """Run password and/or access-key maintenance for selected profiles."""
+        """Run maintenance in config order, selecting profiles before exclusions.
+
+        None selects all profiles; an explicit empty selection runs nothing.
+        Unknown names abort the batch before any credential changes.
+        """
         valid_operations = {"password", "access-key", "both"}
         if operation not in valid_operations:
             print(
@@ -327,6 +332,14 @@ class CredentialManager:
 
         profiles = self.config.get_aws_profiles()
         profile_names = [profile["name"] for profile in profiles]
+        included = None if included_profiles is None else set(included_profiles)
+        unknown_inclusions = [
+            name for name in dict.fromkeys(included_profiles or []) if name not in profile_names
+        ]
+        if unknown_inclusions:
+            print("✗ Unknown profile selection(s): " + ", ".join(unknown_inclusions))
+            return False
+
         excluded = list(dict.fromkeys(excluded_profiles or []))
         unknown_exclusions = [name for name in excluded if name not in profile_names]
         if unknown_exclusions:
@@ -337,9 +350,12 @@ class CredentialManager:
             return False
 
         excluded_set = set(excluded)
-        candidate_names = [name for name in profile_names if name not in excluded_set]
+        candidate_names = [
+            name for name in profile_names
+            if (included is None or name in included) and name not in excluded_set
+        ]
         if not candidate_names:
-            print("✗ No profiles remain after applying exclusions")
+            print("✗ No profiles remain after applying selection and exclusions")
             return False
 
         # Profiles with no vault mapping are skipped rather than attempted.
