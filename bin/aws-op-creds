@@ -1,6 +1,6 @@
 #!/bin/sh
 # AWS credential_process helper: prints an access key pair stored in 1Password
-# in the JSON shape the AWS CLI and SDKs expect, so no key lives on disk.
+# in the JSON shape the AWS CLI and SDKs expect.
 #
 # Usage (in ~/.aws/config):
 #   [profile my-profile]
@@ -8,10 +8,38 @@
 #
 # The item needs the fields `aws_access_key_id` and `aws_secret_access_key`.
 # `migrate-to-1password` writes those fields and this config line for you.
+#
+# The AWS CLI does not cache credential_process output, and 1Password asks for
+# approval once per terminal session, so without a cache every `aws` call from
+# a new shell (IDEs, agents, scripts) prompts again. On macOS the key pair is
+# therefore cached in the login Keychain (service `aws-op-creds`) for
+# AWS_OP_CREDS_TTL seconds (default 8h); it is never written to a plain file.
+#
+#   AWS_OP_CREDS_NO_CACHE=1   bypass the cache (always ask 1Password)
+#   AWS_OP_CREDS_TTL=<secs>   cache lifetime; 0 disables caching
+#   aws-op-creds --clear <vault> <item-id> [account]   drop one cached entry
+#   aws-op-creds --clear-all                           drop every cached entry
 set -eu
 
+SERVICE=aws-op-creds
+
+have_keychain() {
+  [ -z "${AWS_OP_CREDS_NO_CACHE:-}" ] && command -v security >/dev/null 2>&1
+}
+
+if [ "${1:-}" = "--clear-all" ]; then
+  while security delete-generic-password -s "$SERVICE" >/dev/null 2>&1; do :; done
+  exit 0
+fi
+
+clear=
+if [ "${1:-}" = "--clear" ]; then
+  clear=1
+  shift
+fi
+
 if [ "$#" -lt 2 ]; then
-  echo "usage: aws-op-creds <vault> <item-id> [account]" >&2
+  echo "usage: aws-op-creds [--clear] <vault> <item-id> [account] | --clear-all" >&2
   exit 2
 fi
 
@@ -22,12 +50,60 @@ esac
 
 vault=$1
 item=$2
+account=${3:-}
+# Must match keychain_cache_key() in aws_credential_manager/utils/config.py.
+cache_key="${account:-default}/$vault/$item"
 
-# op inject resolves the references in one call, so a single unlock covers both.
-printf '{"Version":1,"AccessKeyId":"{{ op://%s/%s/aws_access_key_id }}","SecretAccessKey":"{{ op://%s/%s/aws_secret_access_key }}"}\n' \
-  "$vault" "$item" "$vault" "$item" |
-  if [ "$#" -ge 3 ] && [ -n "$3" ]; then
-    "$OP" inject --account "$3"
-  else
-    "$OP" inject
+if [ -n "$clear" ]; then
+  if command -v security >/dev/null 2>&1; then
+    security delete-generic-password -s "$SERVICE" -a "$cache_key" >/dev/null 2>&1 || true
   fi
+  exit 0
+fi
+
+ttl=${AWS_OP_CREDS_TTL:-28800}
+now=$(date +%s)
+
+emit() { # <access-key-id> <secret> <expiry-epoch>
+  exp_iso=$(date -u -r "$3" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d "@$3" +%Y-%m-%dT%H:%M:%SZ)
+  printf '{"Version":1,"AccessKeyId":"%s","SecretAccessKey":"%s","Expiration":"%s"}\n' "$1" "$2" "$exp_iso"
+}
+
+# Cache entry value: "<expiry-epoch> <access-key-id> <secret>" (key material has no spaces).
+if have_keychain && [ "$ttl" -gt 0 ]; then
+  if cached=$(security find-generic-password -s "$SERVICE" -a "$cache_key" -w 2>/dev/null); then
+    set -- $cached
+    if [ "$#" -eq 3 ] && [ "$1" -gt "$now" ] 2>/dev/null; then
+      emit "$2" "$3" "$1"
+      exit 0
+    fi
+  fi
+fi
+
+# op inject resolves both references in one call, so a single unlock covers both.
+template=$(printf '{{ op://%s/%s/aws_access_key_id }} {{ op://%s/%s/aws_secret_access_key }}' \
+  "$vault" "$item" "$vault" "$item")
+if [ -n "$account" ]; then
+  pair=$(printf '%s\n' "$template" | "$OP" inject --account "$account")
+else
+  pair=$(printf '%s\n' "$template" | "$OP" inject)
+fi
+set -- $pair
+if [ "$#" -ne 2 ]; then
+  echo "aws-op-creds: unexpected output from op inject for $vault/$item" >&2
+  exit 1
+fi
+key_id=$1
+secret=$2
+
+if have_keychain && [ "$ttl" -gt 0 ]; then
+  exp=$((now + ttl))
+  # Sent to `security -i` on stdin so the secret never shows up in argv / ps.
+  printf 'add-generic-password -U -s "%s" -a "%s" -l "%s" -w "%s %s %s"\n' \
+    "$SERVICE" "$cache_key" "$SERVICE: $cache_key" "$exp" "$key_id" "$secret" |
+    security -i >/dev/null 2>&1 || true
+  emit "$key_id" "$secret" "$exp"
+else
+  # Uncached: a short expiry so long-running SDK clients re-read after a rotation.
+  emit "$key_id" "$secret" $((now + 3600))
+fi

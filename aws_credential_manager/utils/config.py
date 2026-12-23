@@ -63,6 +63,8 @@ DEFAULT_OP_ACCOUNT = os.environ.get("OP_ACCOUNT") or None
 # Where migrate-to-1password installs the credential_process helper.
 DEFAULT_CREDS_HELPER_PATH = os.path.expanduser("~/.local/bin/aws-op-creds")
 CREDS_HELPER_NAME = "aws-op-creds"
+# macOS Keychain service under which aws-op-creds caches key pairs.
+CREDS_CACHE_SERVICE = "aws-op-creds"
 
 # Password generation settings
 DEFAULT_PASSWORD_LENGTH = 18
@@ -191,6 +193,14 @@ def build_creds_helper_command(helper_path: str, vault: str, item_id: str,
     if account:
         parts.append(account)
     return ' '.join(shlex.quote(p) for p in parts)
+
+
+def keychain_cache_key(vault: str, item_id: str, account: str | None) -> str:
+    """Keychain account name aws-op-creds caches a profile's key pair under.
+
+    Must match `cache_key` in bin/aws-op-creds.
+    """
+    return f"{account or 'default'}/{vault}/{item_id}"
 
 
 def parse_creds_helper_command(value: str) -> dict | None:
