@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `aws-op-creds` caches key pairs in the macOS login Keychain (8 hours by
+  default), and rotating a key drops its cached entry.
+- `aws-op-creds` logs which processes ask 1Password for credentials to
+  `~/Library/Logs/aws-op-creds.log`.
+
+### Fixed
+- Parallel `aws` calls for the same item share one 1Password prompt instead of
+  each asking separately.
+
 ## [2.0.0] - 2026-11-29
 
 ### Breaking
