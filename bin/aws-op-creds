@@ -17,6 +17,13 @@
 #
 #   AWS_OP_CREDS_NO_CACHE=1   bypass the cache (always ask 1Password)
 #   AWS_OP_CREDS_TTL=<secs>   cache lifetime; 0 disables caching
+#   AWS_OP_CREDS_LOCK_WAIT=<secs>  how long to wait for another call's prompt (default 60)
+#
+# Parallel calls for the same item share one 1Password prompt: the first takes a
+# lock, the rest wait and read its cached result (or fail with it if it fails).
+# Every request that reaches 1Password is logged with its parent processes in
+# ~/Library/Logs/aws-op-creds.log. Credentials are never logged.
+#
 #   aws-op-creds --clear <vault> <item-id> [account]   drop one cached entry
 #   aws-op-creds --clear-all                           drop every cached entry
 set -eu
@@ -70,34 +77,92 @@ emit() { # <access-key-id> <secret> <expiry-epoch>
 }
 
 # Cache entry value: "<expiry-epoch> <access-key-id> <secret>" (key material has no spaces).
-if have_keychain && [ "$ttl" -gt 0 ]; then
-  if cached=$(security find-generic-password -s "$SERVICE" -a "$cache_key" -w 2>/dev/null); then
-    set -- $cached
-    if [ "$#" -eq 3 ] && [ "$1" -gt "$now" ] 2>/dev/null; then
-      emit "$2" "$3" "$1"
-      exit 0
+emit_cached() { # prints the cached pair, or returns 1
+  have_keychain && [ "$ttl" -gt 0 ] || return 1
+  cached=$(security find-generic-password -s "$SERVICE" -a "$cache_key" -w 2>/dev/null) || return 1
+  set -- $cached
+  [ "$#" -eq 3 ] && [ "$1" -gt "$(date +%s)" ] 2>/dev/null || return 1
+  emit "$2" "$3" "$1"
+}
+
+if emit_cached; then exit 0; fi
+
+# Parent processes, nearest first. Only the first two words of each command, and
+# none containing "=", so arguments that may hold secrets stay out of the log.
+callers() {
+  p=$PPID
+  n=0
+  while [ "${p:-0}" -gt 1 ] && [ "$n" -lt 10 ]; do
+    ps -o command= -p "$p" 2>/dev/null |
+      awk -v p="$p" 'NR==1 { o=""; for (i=1; i<=2 && i<=NF; i++) if ($i !~ /=/) o=o " " $i; printf "%s[%s]", o, p }'
+    p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')
+    n=$((n + 1))
+    [ "${p:-0}" -gt 1 ] && printf ' <-'
+  done
+  return 0
+}
+
+log() {
+  { mkdir -p "$HOME/Library/Logs" &&
+    (umask 077; printf '%s %s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$cache_key" "$1" >>"$HOME/Library/Logs/aws-op-creds.log")
+  } 2>/dev/null || true
+}
+
+lock=
+failed=
+if have_keychain && [ "$ttl" -gt 0 ] && command -v shlock >/dev/null 2>&1; then
+  dir="$HOME/Library/Caches/aws-op-creds"
+  if (umask 077; mkdir -p "$dir") 2>/dev/null; then
+    base="$dir/$(printf '%s' "$cache_key" | tr -c 'A-Za-z0-9._-' '_')"
+    failed="$base.failed"
+    deadline=$((now + ${AWS_OP_CREDS_LOCK_WAIT:-60}))
+    # shlock replaces a lock whose owner is no longer running.
+    until shlock -f "$base.lock" -p $$ 2>/dev/null; do
+      if [ "$(date +%s)" -ge "$deadline" ]; then
+        echo "aws-op-creds: another call is still waiting for 1Password ($cache_key)" >&2
+        exit 1
+      fi
+      sleep 0.3
+    done
+    lock="$base.lock"
+    trap 'rm -f "$lock"' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM HUP
+    # The previous lock holder may have answered for us.
+    if emit_cached; then exit 0; fi
+    if [ "$(cat "$failed" 2>/dev/null || echo 0)" -ge "$now" ] 2>/dev/null; then
+      echo "aws-op-creds: 1Password request failed or was dismissed ($cache_key)" >&2
+      exit 1
     fi
   fi
 fi
+
+log "asking 1Password; cwd=$PWD; callers:$(callers)"
+
+op_failed() {
+  [ -z "$failed" ] || date +%s >"$failed" 2>/dev/null || true
+  log "failed or dismissed"
+  exit 1
+}
 
 # op inject resolves both references in one call, so a single unlock covers both.
 template=$(printf '{{ op://%s/%s/aws_access_key_id }} {{ op://%s/%s/aws_secret_access_key }}' \
   "$vault" "$item" "$vault" "$item")
 if [ -n "$account" ]; then
-  pair=$(printf '%s\n' "$template" | "$OP" inject --account "$account")
+  pair=$(printf '%s\n' "$template" | "$OP" inject --account "$account") || op_failed
 else
-  pair=$(printf '%s\n' "$template" | "$OP" inject)
+  pair=$(printf '%s\n' "$template" | "$OP" inject) || op_failed
 fi
 set -- $pair
 if [ "$#" -ne 2 ]; then
   echo "aws-op-creds: unexpected output from op inject for $vault/$item" >&2
-  exit 1
+  op_failed
 fi
 key_id=$1
 secret=$2
 
 if have_keychain && [ "$ttl" -gt 0 ]; then
-  exp=$((now + ttl))
+  exp=$(($(date +%s) + ttl))
   # Sent to `security -i` on stdin so the secret never shows up in argv / ps.
   printf 'add-generic-password -U -s "%s" -a "%s" -l "%s" -w "%s %s %s"\n' \
     "$SERVICE" "$cache_key" "$SERVICE: $cache_key" "$exp" "$key_id" "$secret" |
