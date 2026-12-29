@@ -170,8 +170,9 @@ class TestSetFields:
         )
         OnePasswordClient("AWS", "acct").set_access_key('x', 'AKIANEW', 'topsecret')
 
-        assert len(calls) == 1
-        cmd, kwargs = calls[0]
+        op_calls = [c for c in calls if c[0][0] == 'op']
+        assert len(op_calls) == 1
+        cmd, kwargs = op_calls[0]
         assert cmd[:4] == ['op', 'item', 'edit', 'x']
         assert 'input' not in kwargs
         assert '--template' not in ' '.join(cmd)

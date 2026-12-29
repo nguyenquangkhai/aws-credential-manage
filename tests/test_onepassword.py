@@ -151,3 +151,23 @@ class TestEditItemGeneratePassword:
         client.edit_item_generate_password("my-item", recipe="letters,digits,20")
         args = run.call_args.args[0]
         assert "--generate-password=letters,digits,20" in args
+
+
+class TestSetAccessKeyClearsCache:
+    def test_drops_the_keychain_entry_aws_op_creds_cached(self, mocker):
+        mocker.patch("aws_credential_manager.integrations.onepassword.shutil.which",
+                     return_value="/usr/bin/security")
+        run = mocker.patch(MODULE).run
+        run.return_value = FakeCompletedProcess()
+        OnePasswordClient("AWS", "acct.1password.com").set_access_key("item1", "AKIA1", "s3cret")
+        args = run.call_args.args[0]
+        assert args[:2] == ["security", "delete-generic-password"]
+        assert args[args.index("-a") + 1] == "acct.1password.com/AWS/item1"
+
+    def test_skipped_without_security_cli(self, mocker):
+        mocker.patch("aws_credential_manager.integrations.onepassword.shutil.which",
+                     return_value=None)
+        run = mocker.patch(MODULE).run
+        run.return_value = FakeCompletedProcess()
+        OnePasswordClient("AWS").set_access_key("item1", "AKIA1", "s3cret")
+        assert all(c.args[0][0] != "security" for c in run.call_args_list)

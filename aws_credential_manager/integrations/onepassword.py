@@ -2,11 +2,17 @@
 
 import json
 import secrets
+import shutil
 import string
 import subprocess
 from typing import cast
 
-from ..utils.config import DEFAULT_PASSWORD_LENGTH, DEFAULT_VAULT
+from ..utils.config import (
+    CREDS_CACHE_SERVICE,
+    DEFAULT_PASSWORD_LENGTH,
+    DEFAULT_VAULT,
+    keychain_cache_key,
+)
 
 
 class OnePasswordError(RuntimeError):
@@ -166,6 +172,21 @@ class OnePasswordClient:
         for label, value in extra_text_fields.items():
             fields[label] = ('STRING', value)
         self.set_fields(item_id, fields)
+        self.clear_cached_access_key(item_id)
+
+    def clear_cached_access_key(self, item_id: str) -> None:
+        """Drop the key pair aws-op-creds cached in the macOS Keychain.
+
+        Otherwise the AWS CLI keeps serving the old key until the cache expires,
+        which fails as soon as the rotation deletes it in IAM.
+        """
+        if not shutil.which('security'):
+            return
+        subprocess.run(
+            ['security', 'delete-generic-password', '-s', CREDS_CACHE_SERVICE,
+             '-a', keychain_cache_key(self.vault_name, item_id, self.account)],
+            capture_output=True, check=False,
+        )
 
     def get_field_value(self, item_data: dict, label: str) -> str | None:
         """Extract a field value from 1Password item data by label."""
